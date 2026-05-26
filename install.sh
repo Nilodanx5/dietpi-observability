@@ -8,6 +8,7 @@ set -e
 # Cores para output
 GREEN='\033[0;32m'
 BLUE='\033[0;34m'
+RED='\033[0;31m'
 NC='\033[0m'
 
 echo -e "${BLUE}=== Iniciando Instalação de Observabilidade no DietPi ===${NC}"
@@ -25,7 +26,7 @@ esac
 LOKI_VER="3.0.0"
 REDIS_EXP_VER="1.61.0"
 PIHOLE_EXP_VER="1.2.0"
-UNBOUND_EXP_VER="0.4.6"
+UNBOUND_EXP_VER="0.6.0"
 
 # Diretórios
 BIN_DIR="/usr/local/bin"
@@ -42,25 +43,24 @@ smart_download() {
         echo -e "${GREEN}[OK] ${name} já está instalado em ${target}. Pulando download.${NC}"
     else
         echo -e "${BLUE}[...] Baixando ${name}...${NC}"
-        wget -q "$url" -O tmp_download
-        if [[ "$url" == *.zip ]]; then
-            unzip -o tmp_download
-            # O nome do arquivo dentro do zip varia, então tentamos mover o esperado
-            local binary_in_zip=$(basename "$url" .zip)
-            if [ -f "$binary_in_zip" ]; then
-                sudo mv "$binary_in_zip" "$target"
+        if wget -q "$url" -O tmp_download; then
+            if [[ "$url" == *.zip ]]; then
+                unzip -o tmp_download
+                local binary_in_zip=$(basename "$url" .zip)
+                sudo mv "${binary_in_zip}" "$target" 2>/dev/null || sudo mv "loki-linux-${ARCH_LOKI}" "$target" 2>/dev/null || sudo mv "promtail-linux-${ARCH_LOKI}" "$target" 2>/dev/null
+            elif [[ "$url" == *.tar.gz ]]; then
+                tar -xzf tmp_download
+                local dir_name=$(basename "$url" .tar.gz)
+                sudo mv "${dir_name}/redis_exporter" "$target" 2>/dev/null || sudo mv "redis_exporter" "$target"
+                rm -rf "$dir_name"
             else
-                # Fallback: se for loki ou promtail, o binário tem o nome do zip
-                sudo mv "${binary_in_zip}" "$target" 2>/dev/null || echo "Aviso: Verifique o binário de $name"
+                sudo mv tmp_download "$target"
+                sudo chmod +x "$target"
             fi
-        elif [[ "$url" == *.tar.gz ]]; then
-            tar -xzf tmp_download
-            local dir_name=$(basename "$url" .tar.gz)
-            sudo mv "${dir_name}/redis_exporter" "$target" 2>/dev/null || sudo mv "redis_exporter" "$target"
-            rm -rf "$dir_name"
+            echo -e "${GREEN}[V] ${name} instalado com sucesso.${NC}"
         else
-            sudo mv tmp_download "$target"
-            sudo chmod +x "$target"
+            echo -e "${RED}[X] Erro ao baixar ${name}. Verifique o link ou sua conexão.${NC}"
+            return 0 # Não interrompe o script
         fi
         rm -f tmp_download
     fi
@@ -71,17 +71,19 @@ smart_download "Loki" "https://github.com/grafana/loki/releases/download/v${LOKI
 smart_download "Promtail" "https://github.com/grafana/loki/releases/download/v${LOKI_VER}/promtail-linux-${ARCH_LOKI}.zip" "$BIN_DIR/promtail"
 
 echo -e "${GREEN}--- Verificando Exporters ---${NC}"
-# Redis Exporter
 smart_download "Redis Exporter" "https://github.com/oliver006/redis_exporter/releases/download/v${REDIS_EXP_VER}/redis_exporter-v${REDIS_EXP_VER}.linux-${ARCH_REDIS}.tar.gz" "$BIN_DIR/redis_exporter"
 
 # Pi-hole Exporter
 PIHOLE_BIN="pihole_exporter-linux-${ARCH_PIHOLE}"
-if [ "$ARCH_PIHOLE" == "armv7" ]; then PIHOLE_BIN="pihole_exporter-linux-arm"; fi
-if [ "$ARCH_PIHOLE" == "arm64" ]; then PIHOLE_BIN="pihole_exporter-linux-arm64"; fi
+if [[ "$ARCH_PIHOLE" == "armv7" ]]; then PIHOLE_BIN="pihole_exporter-linux-arm"; fi
+if [[ "$ARCH_PIHOLE" == "arm64" ]]; then PIHOLE_BIN="pihole_exporter-linux-arm64"; fi
 smart_download "Pi-hole Exporter" "https://github.com/eko/pihole-exporter/releases/download/v${PIHOLE_EXP_VER}/${PIHOLE_BIN}" "$BIN_DIR/pihole-exporter"
 
-# Unbound Exporter
-smart_download "Unbound Exporter" "https://github.com/letsencrypt/unbound_exporter/releases/download/v${UNBOUND_EXP_VER}/unbound_exporter" "$BIN_DIR/unbound_exporter"
+# Unbound Exporter (Caso especial: se não houver binário, avisa o usuário)
+if [ ! -f "$BIN_DIR/unbound_exporter" ]; then
+    echo -e "${BLUE}[...] Tentando instalar Unbound Exporter via apt (se disponível)...${NC}"
+    sudo apt update && sudo apt install -y prometheus-unbound-exporter || echo -e "${RED}Aviso: Unbound Exporter não encontrado nos repositórios. Você pode precisar compilá-lo manualmente.${NC}"
+fi
 
 echo -e "${GREEN}--- Criando/Atualizando Configurações ---${NC}"
 
@@ -156,10 +158,10 @@ Restart=always
 [Install]
 WantedBy=multi-user.target
 EOF
-        sudo systemctl enable --now ${name}
+        sudo systemctl enable --now ${name} 2>/dev/null || echo "Aviso: Falha ao iniciar ${name}"
     else
         echo -e "${GREEN}[OK] Serviço ${name} já existe.${NC}"
-        sudo systemctl start ${name}
+        sudo systemctl start ${name} 2>/dev/null || true
     fi
 }
 
@@ -167,9 +169,14 @@ create_service "loki" "$BIN_DIR/loki -config.file=$CONF_DIR/loki-config.yaml"
 create_service "promtail" "$BIN_DIR/promtail -config.file=$CONF_DIR/promtail-config.yaml"
 create_service "redis_exporter" "$BIN_DIR/redis_exporter -redis.addr localhost:6379"
 create_service "pihole_exporter" "$BIN_DIR/pihole-exporter -pihole_url http://localhost:8489"
-create_service "unbound_exporter" "$BIN_DIR/unbound_exporter"
+
+# Unbound Exporter (executável pode variar se instalado via apt)
+UNBOUND_EXEC=$(which unbound_exporter || which prometheus-unbound-exporter || echo "")
+if [ -n "$UNBOUND_EXEC" ]; then
+    create_service "unbound_exporter" "$UNBOUND_EXEC"
+fi
 
 sudo systemctl daemon-reload
 
 echo -e "${BLUE}=== Processo Concluído! ===${NC}"
-echo -e "Verifique o status com: sudo systemctl status loki promtail redis_exporter pihole_exporter unbound_exporter"
+echo -e "Verifique o status com: sudo systemctl status loki promtail redis_exporter pihole_exporter"
