@@ -21,7 +21,7 @@ case $ARCH in
     *) echo "Arquitetura não suportada: $ARCH"; exit 1 ;;
 esac
 
-# Versões (ajustadas para as mais estáveis/recentes)
+# Versões
 LOKI_VER="3.0.0"
 REDIS_EXP_VER="1.61.0"
 PIHOLE_EXP_VER="1.2.0"
@@ -32,43 +32,62 @@ BIN_DIR="/usr/local/bin"
 CONF_DIR="/etc/observability"
 sudo mkdir -p $CONF_DIR
 
-echo -e "${GREEN}--- Instalando Loki e Promtail ---${NC}"
-# Download Loki
-wget -q "https://github.com/grafana/loki/releases/download/v${LOKI_VER}/loki-linux-${ARCH_LOKI}.zip"
-unzip -o "loki-linux-${ARCH_LOKI}.zip" && sudo mv "loki-linux-${ARCH_LOKI}" $BIN_DIR/loki
-rm "loki-linux-${ARCH_LOKI}.zip"
+# Função para download inteligente
+smart_download() {
+    local name=$1
+    local url=$2
+    local target=$3
+    
+    if [ -f "$target" ]; then
+        echo -e "${GREEN}[OK] ${name} já está instalado em ${target}. Pulando download.${NC}"
+    else
+        echo -e "${BLUE}[...] Baixando ${name}...${NC}"
+        wget -q "$url" -O tmp_download
+        if [[ "$url" == *.zip ]]; then
+            unzip -o tmp_download
+            # O nome do arquivo dentro do zip varia, então tentamos mover o esperado
+            local binary_in_zip=$(basename "$url" .zip)
+            if [ -f "$binary_in_zip" ]; then
+                sudo mv "$binary_in_zip" "$target"
+            else
+                # Fallback: se for loki ou promtail, o binário tem o nome do zip
+                sudo mv "${binary_in_zip}" "$target" 2>/dev/null || echo "Aviso: Verifique o binário de $name"
+            fi
+        elif [[ "$url" == *.tar.gz ]]; then
+            tar -xzf tmp_download
+            local dir_name=$(basename "$url" .tar.gz)
+            sudo mv "${dir_name}/redis_exporter" "$target" 2>/dev/null || sudo mv "redis_exporter" "$target"
+            rm -rf "$dir_name"
+        else
+            sudo mv tmp_download "$target"
+            sudo chmod +x "$target"
+        fi
+        rm -f tmp_download
+    fi
+}
 
-# Download Promtail
-wget -q "https://github.com/grafana/loki/releases/download/v${LOKI_VER}/promtail-linux-${ARCH_LOKI}.zip"
-unzip -o "promtail-linux-${ARCH_LOKI}.zip" && sudo mv "promtail-linux-${ARCH_LOKI}" $BIN_DIR/promtail
-rm "promtail-linux-${ARCH_LOKI}.zip"
+echo -e "${GREEN}--- Verificando Loki e Promtail ---${NC}"
+smart_download "Loki" "https://github.com/grafana/loki/releases/download/v${LOKI_VER}/loki-linux-${ARCH_LOKI}.zip" "$BIN_DIR/loki"
+smart_download "Promtail" "https://github.com/grafana/loki/releases/download/v${LOKI_VER}/promtail-linux-${ARCH_LOKI}.zip" "$BIN_DIR/promtail"
 
-echo -e "${GREEN}--- Instalando Exporters ---${NC}"
-# Redis Exporter (para Valkey)
-wget -q "https://github.com/oliver006/redis_exporter/releases/download/v${REDIS_EXP_VER}/redis_exporter-v${REDIS_EXP_VER}.linux-${ARCH_REDIS}.tar.gz"
-tar -xzf "redis_exporter-v${REDIS_EXP_VER}.linux-${ARCH_REDIS}.tar.gz"
-sudo mv "redis_exporter-v${REDIS_EXP_VER}.linux-${ARCH_REDIS}/redis_exporter" $BIN_DIR/
-rm -rf "redis_exporter-v${REDIS_EXP_VER}.linux-${ARCH_REDIS}"*
+echo -e "${GREEN}--- Verificando Exporters ---${NC}"
+# Redis Exporter
+smart_download "Redis Exporter" "https://github.com/oliver006/redis_exporter/releases/download/v${REDIS_EXP_VER}/redis_exporter-v${REDIS_EXP_VER}.linux-${ARCH_REDIS}.tar.gz" "$BIN_DIR/redis_exporter"
 
-# Pi-hole Exporter (Nomes corrigidos: pihole_exporter-linux-arm ou pihole_exporter-linux-amd64)
+# Pi-hole Exporter
 PIHOLE_BIN="pihole_exporter-linux-${ARCH_PIHOLE}"
-# Ajuste para arquitetura ARM no Pi-hole Exporter
 if [ "$ARCH_PIHOLE" == "armv7" ]; then PIHOLE_BIN="pihole_exporter-linux-arm"; fi
 if [ "$ARCH_PIHOLE" == "arm64" ]; then PIHOLE_BIN="pihole_exporter-linux-arm64"; fi
+smart_download "Pi-hole Exporter" "https://github.com/eko/pihole-exporter/releases/download/v${PIHOLE_EXP_VER}/${PIHOLE_BIN}" "$BIN_DIR/pihole-exporter"
 
-wget -q "https://github.com/eko/pihole-exporter/releases/download/v${PIHOLE_EXP_VER}/${PIHOLE_BIN}" -O pihole-exporter
-chmod +x pihole-exporter && sudo mv pihole-exporter $BIN_DIR/pihole-exporter
+# Unbound Exporter
+smart_download "Unbound Exporter" "https://github.com/letsencrypt/unbound_exporter/releases/download/v${UNBOUND_EXP_VER}/unbound_exporter" "$BIN_DIR/unbound_exporter"
 
-# Unbound Exporter (O Unbound Exporter geralmente requer compilação ou binário específico, vamos tentar o binário padrão)
-wget -q "https://github.com/letsencrypt/unbound_exporter/releases/download/v${UNBOUND_EXP_VER}/unbound_exporter" -O unbound_exporter || echo "Falha ao baixar Unbound Exporter binário"
-if [ -f unbound_exporter ]; then
-    chmod +x unbound_exporter && sudo mv unbound_exporter $BIN_DIR/unbound_exporter
-fi
-
-echo -e "${GREEN}--- Criando Configurações ---${NC}"
+echo -e "${GREEN}--- Criando/Atualizando Configurações ---${NC}"
 
 # Config Loki
-cat <<EOF > $CONF_DIR/loki-config.yaml
+if [ ! -f "$CONF_DIR/loki-config.yaml" ]; then
+sudo cat <<EOF > $CONF_DIR/loki-config.yaml
 auth_enabled: false
 server:
   http_listen_port: 3100
@@ -93,40 +112,38 @@ schema_config:
         prefix: index_
         period: 24h
 EOF
+fi
 
 # Config Promtail
-cat <<EOF > $CONF_DIR/promtail-config.yaml
+if [ ! -f "$CONF_DIR/promtail-config.yaml" ]; then
+sudo cat <<EOF > $CONF_DIR/promtail-config.yaml
 server:
   http_listen_port: 9080
-  grpc_listen_port: 0
-positions:
-  filename: /tmp/positions.yaml
 clients:
   - url: http://localhost:3100/loki/api/v1/push
 scrape_configs:
 - job_name: system
   static_configs:
-  - targets:
-      - localhost
+  - targets: [localhost]
     labels:
       job: varlogs
       __path__: /var/log/*log
 - job_name: pihole
   static_configs:
-  - targets:
-      - localhost
+  - targets: [localhost]
     labels:
       job: pihole
       __path__: /var/log/pihole/pihole.log
 EOF
+fi
 
-echo -e "${GREEN}--- Criando Serviços Systemd ---${NC}"
+echo -e "${GREEN}--- Configurando Serviços Systemd ---${NC}"
 
-# Função para criar service
 create_service() {
     local name=$1
     local exec=$2
-    cat <<EOF > /etc/systemd/system/${name}.service
+    if [ ! -f "/etc/systemd/system/${name}.service" ]; then
+        sudo cat <<EOF > /etc/systemd/system/${name}.service
 [Unit]
 Description=${name} Service
 After=network.target
@@ -139,6 +156,11 @@ Restart=always
 [Install]
 WantedBy=multi-user.target
 EOF
+        sudo systemctl enable --now ${name}
+    else
+        echo -e "${GREEN}[OK] Serviço ${name} já existe.${NC}"
+        sudo systemctl start ${name}
+    fi
 }
 
 create_service "loki" "$BIN_DIR/loki -config.file=$CONF_DIR/loki-config.yaml"
@@ -147,10 +169,7 @@ create_service "redis_exporter" "$BIN_DIR/redis_exporter -redis.addr localhost:6
 create_service "pihole_exporter" "$BIN_DIR/pihole-exporter -pihole_url http://localhost:8489"
 create_service "unbound_exporter" "$BIN_DIR/unbound_exporter"
 
-# Recarregar systemd
-systemctl daemon-reload
+sudo systemctl daemon-reload
 
-echo -e "${BLUE}=== Instalação Concluída! ===${NC}"
-echo -e "Para iniciar os serviços, rode:"
-echo -e "sudo systemctl enable --now loki promtail redis_exporter pihole_exporter unbound_exporter"
-echo -e "\nNão esqueça de adicionar os targets no seu prometheus.yml!"
+echo -e "${BLUE}=== Processo Concluído! ===${NC}"
+echo -e "Verifique o status com: sudo systemctl status loki promtail redis_exporter pihole_exporter unbound_exporter"
