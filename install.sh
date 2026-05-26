@@ -24,39 +24,46 @@ esac
 # Versões (ajustadas para as mais estáveis/recentes)
 LOKI_VER="3.0.0"
 REDIS_EXP_VER="1.61.0"
-PIHOLE_EXP_VER="0.0.14"
+PIHOLE_EXP_VER="1.2.0"
 UNBOUND_EXP_VER="0.4.6"
 
 # Diretórios
 BIN_DIR="/usr/local/bin"
 CONF_DIR="/etc/observability"
-mkdir -p $CONF_DIR
+sudo mkdir -p $CONF_DIR
 
 echo -e "${GREEN}--- Instalando Loki e Promtail ---${NC}"
 # Download Loki
 wget -q "https://github.com/grafana/loki/releases/download/v${LOKI_VER}/loki-linux-${ARCH_LOKI}.zip"
-unzip -o "loki-linux-${ARCH_LOKI}.zip" && mv "loki-linux-${ARCH_LOKI}" $BIN_DIR/loki
+unzip -o "loki-linux-${ARCH_LOKI}.zip" && sudo mv "loki-linux-${ARCH_LOKI}" $BIN_DIR/loki
 rm "loki-linux-${ARCH_LOKI}.zip"
 
 # Download Promtail
 wget -q "https://github.com/grafana/loki/releases/download/v${LOKI_VER}/promtail-linux-${ARCH_LOKI}.zip"
-unzip -o "promtail-linux-${ARCH_LOKI}.zip" && mv "promtail-linux-${ARCH_LOKI}" $BIN_DIR/promtail
+unzip -o "promtail-linux-${ARCH_LOKI}.zip" && sudo mv "promtail-linux-${ARCH_LOKI}" $BIN_DIR/promtail
 rm "promtail-linux-${ARCH_LOKI}.zip"
 
 echo -e "${GREEN}--- Instalando Exporters ---${NC}"
 # Redis Exporter (para Valkey)
 wget -q "https://github.com/oliver006/redis_exporter/releases/download/v${REDIS_EXP_VER}/redis_exporter-v${REDIS_EXP_VER}.linux-${ARCH_REDIS}.tar.gz"
 tar -xzf "redis_exporter-v${REDIS_EXP_VER}.linux-${ARCH_REDIS}.tar.gz"
-mv "redis_exporter-v${REDIS_EXP_VER}.linux-${ARCH_REDIS}/redis_exporter" $BIN_DIR/
+sudo mv "redis_exporter-v${REDIS_EXP_VER}.linux-${ARCH_REDIS}/redis_exporter" $BIN_DIR/
 rm -rf "redis_exporter-v${REDIS_EXP_VER}.linux-${ARCH_REDIS}"*
 
-# Pi-hole Exporter
-wget -q "https://github.com/eko/pihole-exporter/releases/download/v${PIHOLE_EXP_VER}/pihole-exporter-linux-${ARCH_PIHOLE}" -O $BIN_DIR/pihole-exporter
-chmod +x $BIN_DIR/pihole-exporter
+# Pi-hole Exporter (Nomes corrigidos: pihole_exporter-linux-arm ou pihole_exporter-linux-amd64)
+PIHOLE_BIN="pihole_exporter-linux-${ARCH_PIHOLE}"
+# Ajuste para arquitetura ARM no Pi-hole Exporter
+if [ "$ARCH_PIHOLE" == "armv7" ]; then PIHOLE_BIN="pihole_exporter-linux-arm"; fi
+if [ "$ARCH_PIHOLE" == "arm64" ]; then PIHOLE_BIN="pihole_exporter-linux-arm64"; fi
 
-# Unbound Exporter
-wget -q "https://github.com/letsencrypt/unbound_exporter/releases/download/v${UNBOUND_EXP_VER}/unbound_exporter" -O $BIN_DIR/unbound_exporter
-chmod +x $BIN_DIR/unbound_exporter
+wget -q "https://github.com/eko/pihole-exporter/releases/download/v${PIHOLE_EXP_VER}/${PIHOLE_BIN}" -O pihole-exporter
+chmod +x pihole-exporter && sudo mv pihole-exporter $BIN_DIR/pihole-exporter
+
+# Unbound Exporter (O Unbound Exporter geralmente requer compilação ou binário específico, vamos tentar o binário padrão)
+wget -q "https://github.com/letsencrypt/unbound_exporter/releases/download/v${UNBOUND_EXP_VER}/unbound_exporter" -O unbound_exporter || echo "Falha ao baixar Unbound Exporter binário"
+if [ -f unbound_exporter ]; then
+    chmod +x unbound_exporter && sudo mv unbound_exporter $BIN_DIR/unbound_exporter
+fi
 
 echo -e "${GREEN}--- Criando Configurações ---${NC}"
 
